@@ -20,9 +20,14 @@ def _over_budget(window):
 
 def append_turn(window, message, answer, updates):
     turns = window["turns"]
-    summary = window["summary"]
     preferences = {key: redact(value) if value is not None else None for key, value in updates.items()}
     turns.append({"user": redact(message), "reply": redact(answer), "preferences": preferences})
+    trim_window(window)
+
+
+def trim_window(window, *, keep_preview_markers=True):
+    turns = window["turns"]
+    summary = window["summary"]
 
     while turns and (len(turns) > MAX_TURNS or _over_budget(window)):
         if len(turns) == 1 and not _over_budget({"turns": turns, "summary": []}):
@@ -31,7 +36,7 @@ def append_turn(window, message, answer, updates):
         preview = redact_numbers(oldest["user"][:20])
         entry = {"user": preview, "preferences": oldest["preferences"]}
         # 地址已按完整句判断。只在截断会改变判断时记下这个结果。
-        if redact(preview) != preview:
+        if keep_preview_markers and redact(preview) != preview:
             entry[SUMMARY_ADDRESS_CHECKED] = True
         summary.append(entry)
         # 若只保留最新摘要仍放不下，先继续折叠，避免过早丢掉旧摘要。

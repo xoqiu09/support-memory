@@ -98,6 +98,18 @@ class M2Tests(unittest.TestCase):
         self.assertEqual(self.audit(), [])
         self.assertEqual(self.chat("列出订单", account="B"), B_DEFAULT)
 
+    def test_unknown_order_status_redacts_phone_in_order_id(self):
+        orders_path = self.workdir / "data/orders.json"
+        orders = json.loads(orders_path.read_text(encoding="utf-8"))
+        orders["A"][0].update(id="A-13812345678", status="shiped")
+        orders_path.write_text(json.dumps(orders, ensure_ascii=False), encoding="utf-8")
+
+        result = self.run_cli("chat", "--account", "A", "--session", "a1", "列出订单")
+
+        self.assertEqual(result.returncode, 1, result.stdout or result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr, "订单 A-[手机号已遮盖] 的状态无法识别。\n")
+
     def test_product_phone_is_redacted_in_reply_and_history(self):
         orders_path = self.workdir / "data/orders.json"
         orders = json.loads(orders_path.read_text(encoding="utf-8"))
@@ -526,6 +538,29 @@ class M2Tests(unittest.TestCase):
         self.assertEqual(self.chat(f"{question} 现在决定了，以后只看未发货的。"), A_FILTERED)
         self.assertEqual(self.chat("列出订单", session="a3"), A_FILTERED)
 
+    def test_order_filter_permission_question_preserves_saved_preference(self):
+        for question in (
+            "我能看全部订单吗？",
+            "我能先看全部订单吗？",
+            "我可以看全部订单吗?",
+            "我能只看已发货的订单吗？",
+            "我可以先只看已发货的订单吗？",
+        ):
+            with self.subTest(question=question):
+                self.chat("以后只看未发货的")
+                before = self.preference_rows()
+                audit_count = len(self.audit())
+
+                self.chat(question)
+
+                self.assertEqual(self.preference_rows(), before)
+                self.assertNotIn("delete", [event["action"] for event in self.audit()[audit_count:]])
+                self.assertEqual(self.chat("列出订单", session="a2"), A_FILTERED)
+
+        self.assertEqual(self.chat("看全部订单"), A_DEFAULT)
+        self.assertEqual(self.preference_rows(), [])
+        self.assertEqual(self.audit()[-1]["action"], "delete")
+
     def test_one_turn_order_filter_preserves_saved_value_and_time(self):
         messages = ("这次看全部订单", "这次请看全部订单", "这次想看全部订单")
         for index, message in enumerate(messages, start=2):
@@ -795,6 +830,40 @@ class M2Tests(unittest.TestCase):
             self.assertNotIn(address, raw)
             saved = json.loads(raw)
             self.assertEqual({"turns": saved["turns"][:1], "summary": saved["summary"]}, expected)
+
+    def test_legacy_history_fits_budget_after_redaction_on_read(self):
+        self.chat("已有对话")
+        # 8dc0db6 写入八次改地址消息后留下的窗口。
+        masked_message = "[地址已遮盖]改为新地址是[地址已遮盖]。请上门前联系我，我会在家等师傅。"
+        legacy_preview = "[地址已遮盖]改为新地址是[地址已遮盖]。请上"
+        legacy = {
+            "summary": [{"user": legacy_preview, "preferences": {}} for _ in range(2)],
+            "turns": [
+                {"user": "甲路六号" + masked_message.removeprefix("[地址已遮盖]"),
+                 "reply": A_DEFAULT, "preferences": {}}
+                for _ in range(6)
+            ],
+        }
+        for last_order_id in ("A-102", "A-103"):
+            with self.subTest(last_order_id=last_order_id):
+                last_reply = A_DEFAULT.replace("A-102", last_order_id)
+                legacy["turns"][-1]["reply"] = last_reply
+                raw = json.dumps(legacy, ensure_ascii=False, separators=(",", ":"))
+                self.assertEqual(len(raw), 787)
+                with closing(sqlite3.connect(self.activity)) as connection, connection:
+                    connection.execute("UPDATE history SET window = ?", (raw,))
+                before = self.activity.read_bytes()
+
+                window = self.history()
+                shown = json.dumps(window, ensure_ascii=False, separators=(",", ":"))
+
+                self.assertLessEqual(len(shown), 800)
+                self.assertNotIn("甲路六号", shown)
+                self.assertNotIn("乙路二号", shown)
+                self.assertEqual(window["turns"][-1], {
+                    "user": masked_message, "reply": last_reply, "preferences": {},
+                })
+                self.assertEqual(self.activity.read_bytes(), before)
 
     def test_delivery_request_survives_address_redaction_in_history_and_summary(self):
         mask = "[地址已遮盖]"
