@@ -221,13 +221,22 @@ def consent_enabled(connection, account):
 
 def set_consent(connection, account, enabled):
     validate_account(account)
-    connection.execute(
-        """
-        INSERT INTO activity.consent (account, enabled) VALUES (?, ?)
-        ON CONFLICT (account) DO UPDATE SET enabled = excluded.enabled
-        """,
-        (account, enabled),
-    )
+    with transaction(connection):
+        row = connection.execute(
+            "SELECT enabled FROM activity.consent WHERE account = ?", (account,)
+        ).fetchone()
+        previous = True if row is None else row[0]
+        connection.execute(
+            """
+            INSERT INTO activity.consent (account, enabled) VALUES (?, ?)
+            ON CONFLICT (account) DO UPDATE SET enabled = excluded.enabled
+            """,
+            (account, enabled),
+        )
+        if previous != enabled:
+            pair_id = uuid4().hex
+            for schema in ("main", "activity"):
+                connection.execute(f"UPDATE {schema}.database_pair SET id = ?", (pair_id,))
 
 
 def _audit_account_key(account):
@@ -255,7 +264,10 @@ def read_audit(connection, account):
     )
     display_account = redact(account)
     fields = ("account", "session", "key", "action", "time")
-    return [dict(zip(fields, (display_account, *row))) for row in rows]
+    return [
+        dict(zip(fields, (display_account, redact(session) if session else session, key, action, time)))
+        for session, key, action, time in rows
+    ]
 
 
 def read_preferences(connection, account, session=None, time=None):

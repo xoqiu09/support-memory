@@ -6,6 +6,10 @@ import re
 PREFERENCE_KEYS = ("order_filter", "brevity", "salutation")
 
 _SALUTATION_SPEAKER = r"(?:维修师傅|师傅|客服|维修人员)"
+_SALUTATION_QUESTION = re.compile(r"(?:什么|啥)(?:\s*名字)?(?:\s*来着)?(?:\s*[呢呀啊])?")
+_PREVIOUS_SALUTATION_PREFIX = re.compile(
+    r"(?:上次|之前|先前|以前|原来|原先|刚才|刚刚|刚|当时)(?:\s*(?:我|你|您|是|让|请|说))*\s*$"
+)
 _RULE = re.compile(
     r"(?P<negated>(?:不要|不用|不必|不想|别|不)\s*)?(?:"
     r"(?:(?P<one_turn>这次\s*(?:(?:请|想)\s*)?)?"
@@ -65,7 +69,15 @@ def extract_preferences(message):
                 updates["brevity"] = "long"
         else:
             end = matches[index + 1].start() if index + 1 < len(matches) else len(message)
-            salutation = _CLAUSE_END.split(message[match.end():end], maxsplit=1)[0].strip()
+            tail = message[match.end():end]
+            terminator = _CLAUSE_END.search(tail)
+            salutation = (tail[:terminator.start()] if terminator else tail).strip()
+            if _SALUTATION_QUESTION.fullmatch(salutation):
+                prefix = _CLAUSE_END.split(message[:match.start()])[-1]
+                if (terminator and terminator.group() in ("？", "?")) or (
+                    _PREVIOUS_SALUTATION_PREFIX.search(prefix)
+                ):
+                    continue
             if salutation:
                 updates["salutation"] = salutation
     return updates
