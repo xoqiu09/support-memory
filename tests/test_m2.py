@@ -6,9 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event, current_thread
 from unittest.mock import patch
 
 from supportmemory import bot, store
@@ -419,6 +421,31 @@ class M2Tests(unittest.TestCase):
         self.chat("叫我小柚")
         self.chat("以后请客服叫我小青")
         self.assertEqual(self.chat("列出订单", session="a2"), f"小青，{A_DEFAULT}")
+
+    def test_notification_request_keeps_salutation_and_timestamp(self):
+        self.chat("以后叫我小柚")
+        before = self.preference_rows()
+
+        for message in ("师傅到了请叫我一声", "师傅到了请叫我一声吧", "师傅到了以后请叫我一声"):
+            with self.subTest(message=message):
+                answer = self.chat(message)
+                self.assertEqual(self.preference_rows(), before)
+                self.assertEqual(self.chat("列出订单", session="a2"), f"小柚，{A_DEFAULT}")
+                self.assertEqual(answer, f"小柚，{A_DEFAULT}")
+
+        self.chat("以后叫我小青", session="a2")
+        self.assertEqual(self.chat("列出订单", session="a3"), f"小青，{A_DEFAULT}")
+
+    def test_explicit_salutation_can_be_yisheng(self):
+        self.chat("以后叫我小柚")
+        before = self.preference_rows()[0][3]
+
+        self.chat("我的昵称是『一声』，以后请叫我一声")
+
+        account, key, value, written_at = self.preference_rows()[0]
+        self.assertEqual((account, key, value), ("A", "salutation", "一声"))
+        self.assertGreater(written_at, before)
+        self.assertEqual(self.chat("列出订单", session="a2"), f"一声，{A_DEFAULT}")
 
     def test_asking_for_previous_salutation_does_not_change_it(self):
         questions = (
@@ -1141,6 +1168,208 @@ class M2Tests(unittest.TestCase):
         self.assertFalse((self.workdir / "protected.json").exists())
         self.assertEqual(before, self.activity.read_bytes())
 
+    def test_export_protects_files_in_another_workdir(self):
+        cases = (
+            ("memory.sqlite3", False),
+            ("memory-m2.sqlite3", False),
+            ("data/orders.json", False),
+            ("memory-m2.sqlite3", True),
+        )
+        for relative_path, via_second_output in cases:
+            with self.subTest(path=relative_path, via_second_output=via_second_output):
+                with tempfile.TemporaryDirectory(dir=self.workdir) as temporary:
+                    source = Path(temporary) / "甲"
+                    other = Path(temporary) / "乙"
+                    for workdir in (source, other):
+                        shutil.copytree(self.workdir / "data", workdir / "data")
+                        result = self.run_cli("show", "--account", "A", workdir=workdir)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    protected = other / relative_path
+                    original = protected.read_bytes()
+                    output = Path("../乙") / relative_path
+                    companion = protected.with_name(f"{protected.stem}.m2{protected.suffix}")
+                    if via_second_output:
+                        output = Path("demo.json")
+                        companion = source / output
+                        second = source / "demo.m2.json"
+                        second.symlink_to(protected)
+
+                    result = self.run_cli("export", "--out", str(output), workdir=source)
+
+                    self.assertEqual(
+                        (result.returncode, protected.read_bytes() == original, companion.exists()),
+                        (2, True, False),
+                    )
+                    self.assertIn("导出目标不能覆盖记忆数据库或样例订单文件", result.stderr)
+                    if via_second_output:
+                        self.assertTrue(second.is_symlink())
+
+    def test_export_rejects_reserved_path_in_a_symlink_chain(self):
+        for second_output in (False, True):
+            with self.subTest(second_output=second_output):
+                with tempfile.TemporaryDirectory(dir=self.workdir) as temporary:
+                    other = Path(temporary)
+                    storage = other / "storage.db"
+                    with closing(sqlite3.connect(storage)) as connection:
+                        connection.execute("CREATE TABLE example (value TEXT)")
+                    original = storage.read_bytes()
+                    reserved = other / "memory.sqlite3"
+                    reserved.symlink_to(storage.name)
+                    first = other / "report.json"
+                    second = other / "report.m2.json"
+                    link, companion = (second, first) if second_output else (first, second)
+                    link.symlink_to(reserved.name)
+
+                    result = self.run_cli("export", "--out", str(first))
+
+                    self.assertEqual(
+                        (result.returncode, storage.read_bytes() == original, companion.exists()),
+                        (2, True, False),
+                    )
+                    self.assertIn("导出目标不能覆盖记忆数据库或样例订单文件", result.stderr)
+                    self.assertEqual(link.readlink(), Path(reserved.name))
+
+    def test_export_rejects_reserved_orders_through_directory_links(self):
+        target = self.workdir / "target"
+        storage = target / "storage"
+        storage.mkdir(parents=True)
+        orders = storage / "orders.json"
+        original = (self.workdir / "data/orders.json").read_bytes()
+        orders.write_bytes(original)
+        (target / "data").symlink_to(storage.name, target_is_directory=True)
+        reports = target / "reports"
+        reports.symlink_to("data", target_is_directory=True)
+
+        result = self.run_cli("export", "--out", str(reports / orders.name))
+
+        self.assertEqual((result.returncode, orders.read_bytes() == original), (2, True))
+        self.assertIn("导出目标不能覆盖记忆数据库或样例订单文件", result.stderr)
+        self.assertFalse((storage / "orders.m2.json").exists())
+
+    def test_export_allows_distinct_file_with_uppercase_database_name(self):
+        target = self.workdir / "target"
+        target.mkdir()
+        protected = target / "memory.sqlite3"
+        self.assertEqual(self.run_cli("export", "--out", str(protected)).returncode, 2)
+        self.assertFalse(protected.exists())
+        protected.write_bytes(b"database")
+        output = target / "MEMORY.SQLITE3"
+        if not output.exists():
+            output.write_bytes(b"old export")
+            self.assertEqual(self.run_cli("export", "--out", str(output)).returncode, 0)
+            self.assertTrue((target / "MEMORY.m2.SQLITE3").exists())
+            self.assertEqual(protected.read_bytes(), b"database")
+            return
+
+        self.assertEqual(self.run_cli("export", "--out", str(output)).returncode, 2)
+        self.assertEqual(protected.read_bytes(), b"database")
+        # 在忽略大小写的测试卷上，用两个实际 inode 模拟区分大小写。
+        separate = target / "separate.json"
+        separate.touch()
+        original_lstat = Path.lstat
+
+        def case_sensitive_lstat(path):
+            return original_lstat(separate if path.name == output.name else path)
+
+        with (
+            patch.object(Path, "lstat", case_sensitive_lstat),
+            patch.object(cli, "_ORDERS_PATH", self.workdir / "data/orders.json"),
+            patch.object(sys, "argv", ["supportmemory", "export", "--out", str(output)]),
+            patch.object(cli, "_export") as export,
+            patch("builtins.print"),
+        ):
+            cli.main()
+        export.assert_called_once()
+
+    def test_export_without_fcntl(self):
+        first = self.workdir / "report.json"
+        first.write_text("old M1", encoding="utf-8")
+        with (
+            patch.dict(sys.modules, {"fcntl": None}),
+            patch.object(Path, "rename", side_effect=FileExistsError("Windows rename requires a new name")),
+            patch.object(cli, "_ORDERS_PATH", self.workdir / "data/orders.json"),
+            patch.object(sys, "argv", ["supportmemory", "export", "--out", str(first)]),
+            patch("builtins.print"),
+        ):
+            cli.main()
+        self.assertIn("steps", json.loads(first.read_text(encoding="utf-8")))
+        self.assertIn("consent", json.loads(first.with_name("report.m2.json").read_text(encoding="utf-8")))
+
+    @unittest.skipUnless(os.name == "posix", "需要 POSIX 目录权限")
+    def test_export_to_writable_directory_without_read_permission(self):
+        target = self.workdir / "target"
+        target.mkdir(mode=0o300)
+        try:
+            result = self.run_cli("export", "--out", str(target / "report.json"))
+        finally:
+            target.chmod(0o700)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((target / "report.json").is_file())
+        self.assertTrue((target / "report.m2.json").is_file())
+
+    def test_concurrent_exports_keep_the_demo_pair_together(self):
+        sample = (self.workdir / "data/orders.json").read_text(encoding="utf-8")
+        orders, other_orders = json.loads(sample), json.loads(sample)
+        other_orders["A"][1]["id"] = "A-902"
+        first = self.workdir / "demo.json"
+        second = self.workdir / "demo.m2.json"
+        first_thread = current_thread()
+        second_waiting_or_done = Event()
+        original_replace = Path.replace
+        original_connect = sqlite3.connect
+
+        # 第一次导出等到第二次被锁挡住，或者没有锁时等它写完。
+        class ObserveContention(sqlite3.Connection):
+            def execute(self, sql):
+                if sql == "BEGIN EXCLUSIVE":
+                    super().execute("PRAGMA busy_timeout = 0")
+                    try:
+                        return super().execute(sql)
+                    except sqlite3.OperationalError as error:
+                        if str(error) != "database is locked":
+                            raise
+                        second_waiting_or_done.set()
+                        super().execute("PRAGMA busy_timeout = 10000")
+                return super().execute(sql)
+
+        def observe_second_lock(database, **kwargs):
+            if database != ":memory:" and current_thread() is not first_thread:
+                kwargs["factory"] = ObserveContention
+            return original_connect(database, **kwargs)
+
+        def export_other_orders():
+            try:
+                cli._export(other_orders, first, second)
+            finally:
+                second_waiting_or_done.set()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            other_export = None
+
+            def start_other_export_after_first_replace(source, destination):
+                nonlocal other_export
+                result = original_replace(source, destination)
+                if destination == first and current_thread() is first_thread:
+                    other_export = executor.submit(export_other_orders)
+                    self.assertTrue(second_waiting_or_done.wait(timeout=10), "第二次导出没有就绪")
+                return result
+
+            with (
+                patch.object(sqlite3, "connect", side_effect=observe_second_lock),
+                patch.object(Path, "replace", start_other_export_after_first_replace),
+            ):
+                cli._export(orders, first, second)
+                self.assertIsNotNone(other_export)
+                other_export.result(timeout=10)
+
+        m1_answer = json.loads(first.read_text(encoding="utf-8"))["steps"][1]["answer"]
+        m2_answer = json.loads(second.read_text(encoding="utf-8"))["same_session_answer"]
+        self.assertEqual(
+            (m1_answer.splitlines()[-1], m2_answer.splitlines()[-1]),
+            ("A-902（未发货）", "A-902（未发货）"),
+        )
+
     def test_export_restores_first_output_when_second_replace_fails(self):
         first = self.workdir / "demo.json"
         second = (self.workdir / "demo.m2.json").resolve()
@@ -1197,7 +1426,9 @@ class M2Tests(unittest.TestCase):
         ):
             cli.main()
 
-        backups = [path for path in first.parent.iterdir() if path.is_file() and path not in (first, second)]
+        lock = first.parent / cli._EXPORT_LOCK_FILENAME
+        self.assertEqual(lock.read_bytes(), b"")
+        backups = [path for path in first.parent.iterdir() if path.is_file() and path not in (first, second, lock)]
         self.assertEqual(len(backups), 1, "回滚失败后应保留第一份原件")
         backup = backups[0]
         self.assertEqual(backup.read_bytes(), old_first)
@@ -1229,7 +1460,9 @@ class M2Tests(unittest.TestCase):
 
         self.assertIn("steps", json.loads(first.read_text(encoding="utf-8")))
         self.assertIn("consent", json.loads(second.read_text(encoding="utf-8")))
-        self.assertEqual(set(first.parent.iterdir()), {first, second, first.parent / "data"})
+        lock = first.parent / cli._EXPORT_LOCK_FILENAME
+        self.assertEqual(lock.read_bytes(), b"")
+        self.assertEqual(set(first.parent.iterdir()), {first, second, first.parent / "data", lock})
 
     def test_legacy_salutations_are_redacted_when_read(self):
         address = "青禾花园2栋1单元306室"
