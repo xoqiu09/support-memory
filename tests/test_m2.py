@@ -179,6 +179,30 @@ class M2Tests(unittest.TestCase):
         self.chat("回答简短点")
         self.assertEqual(self.preference_rows(), before)
 
+    def test_mixed_backup_from_before_consent_was_disabled_is_rejected(self):
+        self.cli("consent", "--account", "A", "on")
+        enabled_activity = self.activity.read_bytes()
+        self.cli("consent", "--account", "A", "off")
+        disabled_database = self.database.read_bytes()
+        disabled_activity = self.activity.read_bytes()
+        self.activity.write_bytes(enabled_activity)
+
+        result = self.run_cli("chat", "--account", "A", "--session", "a1", "叫我小柚")
+
+        with self.subTest(check="mixed backup rejected"):
+            self.assertEqual(result.returncode, 1, result.stdout or result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("两份记忆数据库不配套", result.stderr)
+        with self.subTest(check="no preference saved"):
+            self.assertEqual(self.preference_rows(), [])
+
+        self.database.write_bytes(disabled_database)
+        self.activity.write_bytes(disabled_activity)
+        self.assertEqual(self.chat("叫我小柚"), f"小柚，{A_DEFAULT}")
+        self.assertEqual(self.chat("列出订单"), f"小柚，{A_DEFAULT}")
+        self.assertEqual(self.chat("列出订单", session="a2"), A_DEFAULT)
+        self.assertEqual(self.preference_rows(), [])
+
     def test_audit_rejects_a_paired_database_missing_the_audit_table(self):
         self.chat("叫我小柚")
         self.assertEqual([event["action"] for event in self.audit()], ["write", "read"])
@@ -196,6 +220,22 @@ class M2Tests(unittest.TestCase):
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit'"
             ).fetchone())
         self.assertEqual((self.database.read_bytes(), self.activity.read_bytes()), before)
+
+    def test_audit_redacts_old_session_addresses_after_upgrade(self):
+        self.create_unversioned_m2_pair("旧版演示报修")
+        address = "青柚花园3栋2单元602室"
+        time = "2026-01-01T00:00:00+00:00"
+        with closing(sqlite3.connect(self.activity)) as connection, connection:
+            connection.executemany(
+                "INSERT INTO audit (account, session, key, action, time) VALUES ('A', ?, 'brevity', ?, ?)",
+                [(address, "write", time), (address, "read", time)],
+            )
+
+        output = self.cli("--confirm-legacy-pair", "audit", "--account", "A")
+
+        self.assertEqual([(event["action"], event["session"]) for event in json.loads(output)], [
+            ("write", "[地址已遮盖]"), ("read", "[地址已遮盖]"),
+        ])
 
     def test_history_rejects_a_mismatched_restored_database_pair(self):
         self.chat("甲演示报修", session="s1")
@@ -355,6 +395,37 @@ class M2Tests(unittest.TestCase):
         self.chat("叫我小柚")
         self.chat("以后请客服叫我小青")
         self.assertEqual(self.chat("列出订单", session="a2"), f"小青，{A_DEFAULT}")
+
+    def test_asking_for_previous_salutation_does_not_change_it(self):
+        questions = (
+            "我上次让你叫我什么？",
+            "你之前叫我什么名字",
+            "你刚才叫我啥来着？",
+            "我上次让你叫我什么呢？",
+            "我上次让你叫我什么呢",
+            "叫我什么？",
+        )
+        expected = f"小柚，{A_DEFAULT}"
+        for question in questions:
+            with self.subTest(question=question):
+                self.assertEqual(self.chat("以后叫我小柚"), expected)
+                before = self.preference_rows()
+
+                answer = self.chat(question)
+                after = self.preference_rows()
+                next_answer = self.chat("列出订单", session="a2")
+
+                self.assertEqual(after, before)
+                self.assertEqual((answer, next_answer), (expected, expected))
+
+    def test_explicit_request_can_use_what_as_a_salutation(self):
+        self.chat("以后叫我小柚")
+
+        answer = self.chat("我的昵称是『什么』，以后请叫我什么。")
+        next_answer = self.chat("列出订单", session="a2")
+
+        expected = f"什么，{A_DEFAULT}"
+        self.assertEqual((answer, next_answer), (expected, expected))
 
     def test_quoted_examples_in_meaning_questions_do_not_set_preferences(self):
         answer = self.chat("帮助里写的‘只看未发货的’是什么意思？")
