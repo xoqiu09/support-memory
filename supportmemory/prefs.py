@@ -16,6 +16,11 @@ _RULE = re.compile(
     rf"|(?P<salutation>(?:请\s*{_SALUTATION_SPEAKER}\s*)?叫我))"
 )
 _CLAUSE_END = re.compile(r"[，,。！？!?；;\r\n]|\.(?=\s)")
+_CLAUSE_TEXT = rf"(?:(?!{_CLAUSE_END.pattern}).)"
+_CONDITIONAL_CLAUSE = re.compile(
+    rf"如果(?:{_CLAUSE_TEXT}*[，,]\s*(?:我\s*)?就|{_CLAUSE_TEXT}*?就)(?P<consequent>{_CLAUSE_TEXT}*)"
+)
+_PARENTHETICAL_PREFERENCE = re.compile(r"(?<=\S)[ \t]*[（(]\s*以后[^（）()]*[）)]")
 _DETAIL_COMPARISON = re.compile(r"\S\s*(?<!性价)比(?![如较例]|方说)\s*\S.*详细一点$")
 _POLITE_REQUEST_PREFIX = re.compile(r"^\s*请\s*(?:[你您]\s*)?")
 _QUOTED_TEXT = r"""(?:‘[^’]*’|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*')"""
@@ -26,16 +31,30 @@ _QUOTED_EXAMPLES = re.compile(
 )
 
 
+def _conditional_filter_spans(message):
+    for clause in _CONDITIONAL_CLAUSE.finditer(message):
+        start = clause.start()
+        offset = clause.start("consequent")
+        # 已有条件结果时，括号里的长期偏好可以独立生效。
+        for preference in _PARENTHETICAL_PREFERENCE.finditer(clause["consequent"]):
+            yield start, offset + preference.start()
+            start = offset + preference.end()
+        yield start, clause.end()
+
+
 def extract_preferences(message):
     message = _QUOTED_EXAMPLES.sub(
         lambda match: "，" if match["meaning"] is not None else match[0], message
     )
+    conditional_clauses = list(_conditional_filter_spans(message))
     matches = list(_RULE.finditer(message))
     updates = {}
     for index, match in enumerate(matches):
         if match["negated"] or match["reported_salutation"]:
             continue
         if match.lastgroup in ("filter", "all"):
+            if any(start <= match.start() < end for start, end in conditional_clauses):
+                continue
             key = "one_turn_order_filter" if match["one_turn"] else "order_filter"
             updates[key] = {"未发货": "unshipped", "已发货": "shipped"}.get(match["filter"])
         elif match.lastgroup == "short":
