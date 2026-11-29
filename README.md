@@ -61,8 +61,8 @@ python3 -m unittest -v
     python3 -m supportmemory chat --account A --session a3 "列出订单"
     python3 -m supportmemory chat --account A --session a4 "列出订单"
     python3 -m supportmemory history --account A --session a3
-    python3 -m supportmemory audit --account A
     python3 -m supportmemory forget --account A
+    python3 -m supportmemory audit --account A
     python3 -m supportmemory consent --account A on
     python3 -m supportmemory export --out demo.json
     ls demo.json demo.m2.json
@@ -74,10 +74,10 @@ python3 -m unittest -v
 - **consent** 按账户设为 `on` 或 `off`，默认开启。关闭保留已有偏好，新识别的偏好仅在相同会话生效，重开命令仍可使用。重新开启后，新识别的偏好恢复跨会话保存。
 - **forget** 带 `--key` 时清除 `order_filter`、`brevity` 或 `salutation`。省略 `--key` 时清除该账户的全部偏好。清除范围包括会话偏好，历史和审计继续保留。
 - **history** 输出指定账户和会话的 `turns` 和 `summary`。最多保留最近 6 轮，每轮含遮盖后的用户消息、回答和设定的偏好。最近对话和摘要合计最多保存 800 个字符，按紧凑 JSON 计算，字段名和标点也算在内。折入摘要时保留遮盖后的用户消息前 20 个字符及其偏好。预算用完时先淘汰更旧的摘要条目，单条摘要里过长的称呼会缩短。
-- **audit** 输出该账户每个偏好键的读取、写入和删除事件。每条只有账户、会话、键、操作和 UTC 时间。`show` 及账户级 `forget` 的会话字段为 `null`，清除会话偏好时记录所属会话。
+- **audit** 输出该账户每个偏好键的读取、写入和删除事件。每条只有账户、会话、键、操作和 UTC 时间。`show` 及账户级 `forget` 的会话字段为 `null`，清除会话偏好时记录所属会话。上面示例中，`session` 为 `a3`、`key` 为 `order_filter`、`action` 为 `delete` 的条目表示已清除该会话的订单筛选。
 - **export** 生成兼容原有网站数据格式的 `demo.json`，并生成 M2 演示数据 `demo.m2.json`。前者包含原有六步的样例输入、回答和账户偏好。后者展示关闭同意后的同会话和新会话回答、遮盖后的窗口和摘要，以及审计记录。演示最后单独执行 `forget` 清除偏好，审计中的最后一条 `delete` 来自这一步。两份都由独立的内存数据库和固定时间生成。两份输出路径均受保护，指向记忆数据库或样例订单文件时会报错。
 
-需要保留数据库或演示 JSON 时，按 [实施交接](docs/HANDOFF.md) 手动搭建并保留工作目录。`memory.sqlite3` 保存账户偏好和写入时间，`memory-m2.sqlite3` 保存授权状态、会话偏好、对话历史和审计记录。两份 SQLite 数据库和相对输出路径都以运行命令时所在的目录为准。
+需要保留数据库或演示 JSON 时，按 [实施交接](docs/HANDOFF.md) 手动搭建并保留工作目录。在该目录运行 `python3 -m supportmemory export --out demo.json`，再从同一目录打开 `demo.json` 和 `demo.m2.json`。后者 `history` 下的 `summary` 是遮盖后的摘要。`memory.sqlite3` 保存账户偏好和写入时间，`memory-m2.sqlite3` 保存授权状态、会话偏好、对话历史和审计记录。两份 SQLite 数据库和相对输出路径都以运行命令时所在的目录为准。
 
 ## M1 核心测试分别证明什么
 
