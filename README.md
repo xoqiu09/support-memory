@@ -27,11 +27,11 @@ python3 -m supportmemory chat --account A --session next "列出订单"
 
 ## English overview
 
-Support teams lose time asking returning customers to repeat their preferences.\
-This offline Python 3.10+ CLI remembers preferences across chats for the same account and lets customers view or clear them and turn off cross-chat saving.\
+Support teams lose time asking returning customers to repeat their preferences. In this offline Python 3.10+ CLI, a customer can ask in Chinese to see only unshipped orders. When they start a new chat on the same account, the filter still applies.\
+Customers can view or clear saved preferences. Cross-chat saving is on by default. If customers turn it off, new preferences apply only in the current chat.\
 It masks common personal details before storage, keeps a size-limited history and summary of redacted chats, and logs preference reads, writes, and deletions without recording the values.\
-It exports reproducible M1 and M2 demo JSON files. All 86 tests passed. Skipping redaction or removing the account filter made the relevant tests fail.\
-The demo uses fictional data, with no real users or live model. I set the requirements and acceptance criteria and directed AI coding tools to build it.
+All 86 automated tests passed locally. Skipping redaction before storage caused the privacy test to fail. Reading saved preferences without filtering by account caused the account isolation test to fail.\
+The demo uses fictional data and has no real users. It generates replies using fixed rules and runs without an AI model. I set the requirements and acceptance criteria and directed AI coding tools to build it.
 
 ## 运行
 
