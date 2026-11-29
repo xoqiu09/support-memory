@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
-from .history import append_turn, encode_window
+from .history import SUMMARY_ADDRESS_CHECKED, append_turn, encode_window
 from .redact import contains_sensitive_data, redact
 
 
@@ -367,16 +367,27 @@ def forget(connection, account, key, time=None):
         _delete_session_preferences(connection, account, time, key=key)
 
 
-def read_history(connection, account, session):
+def read_history(connection, account, session, *, keep_preview_markers=False):
     row = connection.execute(
         "SELECT window FROM activity.history WHERE account = ? AND session = ?", (account, session)
     ).fetchone()
-    return json.loads(row[0]) if row else {"summary": [], "turns": []}
+    window = json.loads(row[0]) if row else {"summary": [], "turns": []}
+    for entry in window["turns"] + window["summary"]:
+        if not entry.get(SUMMARY_ADDRESS_CHECKED):
+            entry["user"] = redact(entry["user"])
+        if not keep_preview_markers:
+            entry.pop(SUMMARY_ADDRESS_CHECKED, None)
+        if "reply" in entry:
+            entry["reply"] = redact(entry["reply"])
+        for key, value in entry["preferences"].items():
+            if value is not None:
+                entry["preferences"][key] = redact(value)
+    return window
 
 
 def record_turn(connection, account, session, message, answer, updates):
     validate_identifiers(account, session)
-    window = read_history(connection, account, session)
+    window = read_history(connection, account, session, keep_preview_markers=True)
     append_turn(window, message, answer, updates)
     connection.execute(
         """

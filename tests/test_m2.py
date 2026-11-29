@@ -392,6 +392,31 @@ class M2Tests(unittest.TestCase):
                 self.assertEqual((answer, next_answer, self.preference_rows()),
                                  (A_FILTERED, A_FILTERED, before))
 
+    def test_conditional_order_filter_does_not_apply_or_save(self):
+        cases = (
+            "如果 A-102 已发货，就只看已发货的。",
+            "如果 A-102 已发货，我就只看已发货的。",
+            "如果只看已发货的，就会漏掉 A-102。",
+        )
+        for index, message in enumerate(cases):
+            with self.subTest(message=message):
+                self.cli("forget", "--account", "A")
+                answer = self.chat(message, session=f"conditional-{index}")
+                next_answer = self.chat("列出订单", session="a2")
+                self.assertEqual((answer, self.preference_rows(), next_answer), (A_DEFAULT, [], A_DEFAULT))
+
+    def test_independent_filter_applies_alongside_a_conditional_filter(self):
+        cases = (
+            "以后只看未发货的，如果 A-102 已发货就看全部订单。",
+            "如果 A-102 已发货，就看全部订单，以后还是只看未发货的。",
+            "如果 A-102 已发货，就这次只看已发货的（以后请只看未发货的）。",
+        )
+        for index, message in enumerate(cases):
+            with self.subTest(message=message):
+                self.cli("forget", "--account", "A")
+                self.assertEqual(self.chat(message, session=f"conditional-{index}"), A_FILTERED)
+                self.assertEqual(self.chat("列出订单", session="next"), A_FILTERED)
+
     def test_one_turn_order_filter_preserves_saved_value_and_time(self):
         messages = ("这次看全部订单", "这次请看全部订单", "这次想看全部订单")
         for index, message in enumerate(messages, start=2):
@@ -590,6 +615,77 @@ class M2Tests(unittest.TestCase):
         self.assertEqual(
             self.history()["turns"][0]["user"], "[地址已遮盖]改为新地址是[地址已遮盖]"
         )
+
+    def test_relay_number_survives_in_history_and_summary(self):
+        cases = (
+            "洗衣机电路2号继电器坏了",
+            "今天上门检查后发现这台洗衣机电路2号继电器坏了",
+        )
+        for index, message in enumerate(cases):
+            with self.subTest(message=message):
+                session = f"repair-{index}"
+                self.chat(message, session=session)
+                first_turn = self.history(session=session)["turns"][0]["user"]
+                for _ in range(6):
+                    self.chat("好", session=session)
+                first_summary = self.history(session=session)["summary"][0]["user"]
+
+                self.assertEqual((first_turn, first_summary), (message, message[:20]))
+                self.chat("好", session=session)
+                self.assertEqual(self.history(session=session)["summary"][0], {
+                    "user": message[:20], "preferences": {},
+                })
+
+    def test_street_number_is_redacted_in_history_and_summary(self):
+        cases = (
+            ("上门地址是青柚路2号", "青柚路2号"),
+            ("上门地址是光电路2号继电器维修部", "光电路2号"),
+            ("请送到光电路2号继电器维修部", "光电路2号"),
+        )
+        for index, (message, address) in enumerate(cases):
+            with self.subTest(message=message):
+                session = f"address-{index}"
+                expected = message.replace(address, "[地址已遮盖]")
+                self.chat(message, session=session)
+                with closing(sqlite3.connect(self.activity)) as connection:
+                    raw = connection.execute("SELECT window FROM history WHERE session = ?", (session,)).fetchone()[0]
+                first_turn = self.history(session=session)["turns"][0]["user"]
+                for _ in range(6):
+                    self.chat("好", session=session)
+                first_summary = self.history(session=session)["summary"][0]["user"]
+
+                self.assertNotIn(address, raw)
+                self.assertEqual((first_turn, first_summary), (expected, expected[:20]))
+
+    def test_legacy_history_is_redacted_when_viewed_and_saved_again(self):
+        address = "青柚花园3栋2单元602室"
+        mask = "[地址已遮盖]"
+        self.chat("已有对话")
+        legacy = {
+            "turns": [{"user": f"上门地址是{address}", "reply": f"收到，地址是{address}",
+                       "preferences": {"salutation": address, "order_filter": None}}],
+            "summary": [{"user": f"旧地址是{address}", "preferences": {"salutation": address}}],
+        }
+        with closing(sqlite3.connect(self.activity)) as connection, connection:
+            connection.execute(
+                "UPDATE history SET window = ? WHERE account = 'A' AND session = 'a1'",
+                (json.dumps(legacy, ensure_ascii=False),),
+            )
+        expected = {
+            "turns": [{"user": f"上门地址是{mask}", "reply": f"收到，地址是{mask}",
+                       "preferences": {"salutation": mask, "order_filter": None}}],
+            "summary": [{"user": f"旧地址是{mask}", "preferences": {"salutation": mask}}],
+        }
+
+        with self.subTest(check="history command"):
+            self.assertEqual(self.history(), expected)
+        self.chat("好")
+        with closing(sqlite3.connect(self.activity)) as connection:
+            raw = connection.execute("SELECT window FROM history").fetchone()[0]
+        with self.subTest(check="saved history"):
+            self.assertNotIn(address, raw)
+            saved = json.loads(raw)
+            self.assertEqual({"turns": saved["turns"][:1], "summary": saved["summary"]}, expected)
 
     def test_delivery_request_survives_address_redaction_in_history_and_summary(self):
         mask = "[地址已遮盖]"

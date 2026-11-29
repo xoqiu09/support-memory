@@ -2,11 +2,12 @@
 
 import json
 
-from .redact import redact
+from .redact import redact, redact_numbers
 
 
 MAX_TURNS = 6
 MAX_CHARACTERS = 400 * 2
+SUMMARY_ADDRESS_CHECKED = "address_checked"
 
 
 def encode_window(window):
@@ -27,7 +28,12 @@ def append_turn(window, message, answer, updates):
         if len(turns) == 1 and not _over_budget({"turns": turns, "summary": []}):
             break
         oldest = turns.pop(0)
-        summary.append({"user": redact(oldest["user"][:20]), "preferences": oldest["preferences"]})
+        preview = redact_numbers(oldest["user"][:20])
+        entry = {"user": preview, "preferences": oldest["preferences"]}
+        # 地址已按完整句判断。只在截断会改变判断时记下这个结果。
+        if redact(preview) != preview:
+            entry[SUMMARY_ADDRESS_CHECKED] = True
+        summary.append(entry)
         # 若只保留最新摘要仍放不下，先继续折叠，避免过早丢掉旧摘要。
         if len(turns) <= MAX_TURNS and not _over_budget({"turns": turns, "summary": summary[-1:]}):
             break
