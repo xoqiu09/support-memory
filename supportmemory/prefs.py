@@ -10,10 +10,18 @@ _SALUTATION_QUESTION = re.compile(r"(?:什么|啥)(?:\s*名字)?(?:\s*来着)?(?
 _PREVIOUS_SALUTATION_PREFIX = re.compile(
     r"(?:上次|之前|先前|以前|原来|原先|刚才|刚刚|刚|当时)(?:\s*(?:我|你|您|是|让|请|说))*\s*$"
 )
+_FILTER_STATUS = r"(?:未发货|已发货)"
+_ALL_ORDERS = r"看\s*全部订单"
+_FILTER_CHOICE = rf"{_FILTER_STATUS}的?(?:订单)?"
+_FILTER_ALTERNATIVES = (
+    rf"(?:只看\s*{_FILTER_CHOICE}|{_ALL_ORDERS})"
+    rf"(?:\s*(?:[，,]\s*)?还是\s*(?:(?:只看\s*)?{_FILTER_CHOICE}|{_ALL_ORDERS}))+"
+)
 _RULE = re.compile(
     r"(?P<negated>(?:不要|不用|不必|不想|别|不)\s*)?(?:"
     r"(?:(?P<one_turn>这次\s*(?:(?:请|想)\s*)?)?"
-    r"(?:只看\s*(?P<filter>未发货|已发货)|(?P<all>看\s*全部订单)))"
+    rf"(?:(?P<filter_alternatives>{_FILTER_ALTERNATIVES})"
+    rf"|只看\s*(?P<filter>{_FILTER_STATUS})|(?P<all>{_ALL_ORDERS})))"
     r"|(?P<short>(?:回答\s*)?简短点)"
     r"|(?P<long>(?:回答\s*)?详细一点)"
     rf"|(?P<reported_salutation>{_SALUTATION_SPEAKER}\s*(?:(?:刚才|刚刚|之前|先前|刚)\s*)?叫我)"
@@ -54,7 +62,7 @@ def extract_preferences(message):
     matches = list(_RULE.finditer(message))
     updates = {}
     for index, match in enumerate(matches):
-        if match["negated"] or match["reported_salutation"]:
+        if match["negated"] or match["reported_salutation"] or match["filter_alternatives"]:
             continue
         if match.lastgroup in ("filter", "all"):
             if any(start <= match.start() < end for start, end in conditional_clauses):

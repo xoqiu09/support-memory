@@ -50,6 +50,20 @@ class AcceptanceTests(unittest.TestCase):
     def show(self, account):
         return json.loads(self.cli("show", "--account", account))
 
+    @unittest.skipUnless((PROJECT / ".git").exists() and shutil.which("git"), "需要 Git 工作树")
+    def test_repository_ignores_sqlite_rollback_journals(self):
+        for journal in ("memory.sqlite3-journal", "memory-m2.sqlite3-journal"):
+            with self.subTest(journal=journal):
+                result = subprocess.run(
+                    ["git", "-c", "core.excludesFile=/dev/null", "check-ignore", "-v", "--no-index", "--", journal],
+                    cwd=PROJECT,
+                    capture_output=True,
+                    encoding="utf-8",
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr or f"Git 未忽略 {journal}")
+                self.assertRegex(result.stdout, r"^\.gitignore:\d+:[^!\t]+\t")
+
     def test_01_same_account_keeps_filter_across_sessions_and_processes(self):
         first_start = datetime.now(timezone.utc)
         self.chat("A", "a1", "以后只看未发货的")
