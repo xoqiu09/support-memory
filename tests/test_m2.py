@@ -7,8 +7,9 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 from pathlib import Path
 from threading import Event, current_thread
 from unittest.mock import patch
@@ -1455,9 +1456,12 @@ class M2Tests(unittest.TestCase):
             patch.object(sys, "argv", ["supportmemory", "export", "--out", str(first)]),
             patch("builtins.open", side_effect=deny_reading_old_output),
             patch("io.open", side_effect=deny_reading_old_output),
+            redirect_stdout(StringIO()) as stdout,
+            patch("builtins.print"),
         ):
             cli.main()
 
+        self.assertEqual(stdout.getvalue(), "")
         self.assertIn("steps", json.loads(first.read_text(encoding="utf-8")))
         self.assertIn("consent", json.loads(second.read_text(encoding="utf-8")))
         lock = first.parent / cli._EXPORT_LOCK_FILENAME
