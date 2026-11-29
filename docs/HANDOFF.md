@@ -18,12 +18,13 @@ python3 --version
 source_dir=$(pwd)
 workdir=$(mktemp -d)
 cd "$workdir"
+pwd
 cp -R "$source_dir/supportmemory" .
 mkdir data
 cp "$source_dir/data/orders.json" data/orders.json
 ~~~
 
-后面的步骤使用这个终端和工作目录。第一次运行客服时会在这里生成 `memory.sqlite3` 和 `memory-m2.sqlite3`。等客服命令结束后，把这两个文件一起备份。恢复时把同一份备份中的两个文件一起放回工作目录。想演示换会话或重新打开终端时，继续用同一工作目录。
+记下 `pwd` 打印的目录路径。后面的步骤使用这个终端和工作目录。第一次运行客服时会在这里生成 `memory.sqlite3` 和 `memory-m2.sqlite3`。等客服命令结束后，把这两个文件一起备份。恢复时把同一份备份中的两个文件一起放回工作目录。换会话时继续用同一工作目录。重新打开终端后，按记下的路径回到该目录。
 
 ## 3. 试问三句话
 
@@ -83,7 +84,7 @@ A-102（未发货）
 
 ### 缺少订单文件
 
-发送消息时会看到“缺少 data/orders.json”。如果第 2 步已经创建 `data`，在同一个终端、同一个工作目录补上文件，然后重试原命令。
+发送消息时会看到“缺少 data/orders.json”。在第 2 步记录的工作目录补上文件，然后重试原命令。如果重新打开过终端，先把 `source_dir` 设为项目根目录的绝对路径。如果 `data` 目录还在，运行下面的命令。
 
 ~~~bash
 cp "$source_dir/data/orders.json" data/orders.json
