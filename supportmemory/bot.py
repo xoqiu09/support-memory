@@ -58,7 +58,7 @@ def chat(connection, orders, account, message, written_at=None, session=None):
         if session is not None:
             preferences.update(read_session_preferences(connection, account, session, written_at))
         preferences.update(one_turn_preferences)
-        answer = _reply(account_orders, preferences)
+        answer = redact(_reply(account_orders, preferences))
         if session is not None:
             record_turn(connection, account, session, message, answer, updates)
         return answer

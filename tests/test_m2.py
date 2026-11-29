@@ -98,6 +98,18 @@ class M2Tests(unittest.TestCase):
         self.assertEqual(self.audit(), [])
         self.assertEqual(self.chat("列出订单", account="B"), B_DEFAULT)
 
+    def test_product_phone_is_redacted_in_reply_and_history(self):
+        orders_path = self.workdir / "data/orders.json"
+        orders = json.loads(orders_path.read_text(encoding="utf-8"))
+        orders["A"][0]["product"] = "洗衣机（配送联系 13812345678）"
+        orders_path.write_text(json.dumps(orders, ensure_ascii=False), encoding="utf-8")
+
+        answer = self.chat("回答详细一点")
+        history_answer = self.history()["turns"][0]["reply"]
+
+        self.assertIn("A-101 洗衣机（配送联系 [手机号已遮盖]）（已发货）", history_answer)
+        self.assertEqual(answer, history_answer)
+
     def test_duplicate_order_account_is_reported_without_adding_history(self):
         self.chat("已有对话")
         before = self.history()
@@ -487,6 +499,32 @@ class M2Tests(unittest.TestCase):
                 self.cli("forget", "--account", "A")
                 self.assertEqual(self.chat(message, session=f"conditional-{index}"), A_FILTERED)
                 self.assertEqual(self.chat("列出订单", session="next"), A_FILTERED)
+
+    def test_undecided_order_filter_preserves_saved_choice(self):
+        shipped = "按你的设置，只列已发货订单\nA-101（已发货）"
+        question = "只看已发货还是只看未发货？我还没决定。"
+        questions = (
+            question,
+            "只看未发货的还是已发货的？",
+            "只看未发货的订单还是看全部订单？",
+            "只看已发货，还是只看未发货？我还没决定。",
+            "只看未发货的订单，还是看全部订单？",
+            "只看已发货 , 还是只看未发货？",
+        )
+        for message in questions:
+            with self.subTest(message=message):
+                self.assertEqual(self.chat("只看已发货的"), shipped)
+                before = self.preference_rows()
+
+                answer = self.chat(message)
+                after = self.preference_rows()
+                next_answer = self.chat("列出订单", session="a2")
+
+                self.assertEqual(after, before)
+                self.assertEqual((answer, next_answer), (shipped, shipped))
+
+        self.assertEqual(self.chat(f"{question} 现在决定了，以后只看未发货的。"), A_FILTERED)
+        self.assertEqual(self.chat("列出订单", session="a3"), A_FILTERED)
 
     def test_one_turn_order_filter_preserves_saved_value_and_time(self):
         messages = ("这次看全部订单", "这次请看全部订单", "这次想看全部订单")
