@@ -10,6 +10,10 @@ _SALUTATION_QUESTION = re.compile(r"(?:什么|啥)(?:\s*名字)?(?:\s*来着)?(?
 _PREVIOUS_SALUTATION_PREFIX = re.compile(
     r"(?:上次|之前|先前|以前|原来|原先|刚才|刚刚|刚|当时)(?:\s*(?:我|你|您|是|让|请|说))*\s*$"
 )
+_NOTIFICATION_SALUTATION = re.compile(r"一声(?:\s*[吧啊呀呗哦哈嘛])?")
+_NAMING_SALUTATION_PREFIX = re.compile(
+    r"\s*(?:[你您]\s*)?(?:以后|今后|往后|从今(?:天)?起)\s*(?:[就都]\s*)?(?:请\s*)?(?:[你您]\s*)?"
+)
 _FILTER_STATUS = r"(?:未发货|已发货)"
 _ALL_ORDERS = r"看\s*全部订单"
 _FILTER_CHOICE = rf"{_FILTER_STATUS}的?(?:订单)?"
@@ -81,12 +85,14 @@ def extract_preferences(message):
             tail = message[match.end():end]
             terminator = _CLAUSE_END.search(tail)
             salutation = (tail[:terminator.start()] if terminator else tail).strip()
+            prefix = _CLAUSE_END.split(message[:match.start()])[-1]
             if _SALUTATION_QUESTION.fullmatch(salutation):
-                prefix = _CLAUSE_END.split(message[:match.start()])[-1]
                 if (terminator and terminator.group() in ("？", "?")) or (
                     _PREVIOUS_SALUTATION_PREFIX.search(prefix)
                 ):
                     continue
+            if _NOTIFICATION_SALUTATION.fullmatch(salutation) and not _NAMING_SALUTATION_PREFIX.fullmatch(prefix):
+                continue
             if salutation:
                 updates["salutation"] = salutation
     return updates

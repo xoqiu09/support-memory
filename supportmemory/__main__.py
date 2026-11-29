@@ -3,6 +3,7 @@
 import argparse
 from contextlib import ExitStack, closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 from tempfile import NamedTemporaryFile
@@ -32,6 +33,7 @@ from .store import (
 
 _ORDERS_PATH = Path("data/orders.json")
 _DATABASE_PATH = Path("memory.sqlite3")
+_EXPORT_LOCK_FILENAME = ".supportmemory-export-lock.sqlite3"
 _FORGOT_ALL = "已清除该账户的全部偏好。"
 _CONSENT_OFF = "已关闭跨会话偏好保存。已有偏好仍然保留，可用 forget 清除。"
 
@@ -56,12 +58,62 @@ class _OrderFileObject(dict):
 
 
 def _same_output_file(resolved_path, protected_path):
-    if resolved_path == protected_path.resolve():
+    if os.fspath(resolved_path) == os.fspath(protected_path.resolve()):
         return True
     try:
         return resolved_path.samefile(protected_path)
     except FileNotFoundError:
         return False
+
+
+def _matches_output_name(path, name):
+    if path.name == name:
+        return True
+    if path.name.casefold() != name.casefold():
+        return False
+    try:
+        return os.path.samestat(path.lstat(), path.with_name(name).lstat())
+    except FileNotFoundError:
+        return False
+
+
+def _has_reserved_output_name(path):
+    reserved_names = (_DATABASE_PATH.name, ACTIVITY_FILENAME, _EXPORT_LOCK_FILENAME)
+    return any(_matches_output_name(path, name) for name in reserved_names) or (
+        _matches_output_name(path, _ORDERS_PATH.name)
+        and _matches_output_name(path.parent, _ORDERS_PATH.parent.name)
+    )
+
+
+def _output_path_candidates(path):
+    active_links = set()
+
+    def follow_links(path, suffix=()):
+        directory = Path(path.anchor)
+        for index, part in enumerate(path.parts[1:], start=2):
+            if part == "..":
+                directory = directory.parent
+                continue
+            entry = directory / part
+            if not entry.is_symlink():
+                directory = entry
+                continue
+            link_name = os.fspath(entry)
+            if link_name in active_links:
+                raise RuntimeError(f"导出路径存在循环符号链接（{entry}）")
+            target = directory / entry.readlink()
+            remaining = path.parts[index:] + suffix
+            # 展开一层链接，保留后面的路径，以便识别中途的保留名。
+            yield target.joinpath(*remaining)
+            active_links.add(link_name)
+            directory = yield from follow_links(target, remaining)
+            active_links.remove(link_name)
+        return directory
+
+    path = path.absolute()
+    yield path
+    resolved = yield from follow_links(path)
+    yield resolved
 
 
 def _m2_demo(orders):
@@ -121,6 +173,12 @@ def _export(orders, path, m2_path):
                 temporary.write(content.encode("utf-8"))
             staged.append(temporary_path)
 
+        # 空锁文件留在原处，让所有进程锁定同一个文件。
+        # 关闭连接时释放锁，此时两份文件已写完或已尝试恢复。
+        lock_path = path.parent / _EXPORT_LOCK_FILENAME
+        lock = cleanup.enter_context(closing(sqlite3.connect(lock_path, timeout=10)))
+        lock.execute("BEGIN EXCLUSIVE")
+
         original = None
         if path.exists():
             with NamedTemporaryFile(
@@ -128,7 +186,7 @@ def _export(orders, path, m2_path):
             ) as temporary:
                 original = Path(temporary.name)
             try:
-                path.rename(original)
+                path.replace(original)
             except OSError:
                 original.unlink(missing_ok=True)
                 raise
@@ -210,8 +268,12 @@ def main():
             parser.error("导出目标必须是文件。")
         m2_path = path.with_name(f"{path.stem}.m2{path.suffix}")
         protected_paths = (_DATABASE_PATH, Path(ACTIVITY_FILENAME), _ORDERS_PATH)
-        for destination in (path, m2_path):
-            if any(_same_output_file(destination.resolve(), protected) for protected in protected_paths):
+        for output, destination in ((args.out, path), (m2_path, m2_path.resolve())):
+            if (
+                any(_has_reserved_output_name(candidate) for candidate in _output_path_candidates(output))
+                or _has_reserved_output_name(destination)
+                or any(_same_output_file(destination, protected) for protected in protected_paths)
+            ):
                 parser.error("导出目标不能覆盖记忆数据库或样例订单文件。")
         if m2_path.is_dir() or _same_output_file(m2_path.resolve(), path):
             parser.error("M2 导出目标必须是另一个文件。")
