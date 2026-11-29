@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
-from .history import SUMMARY_ADDRESS_CHECKED, append_turn, encode_window
+from .history import SUMMARY_ADDRESS_CHECKED, append_turn, encode_window, trim_window
 from .redact import contains_sensitive_data, redact
 
 
@@ -394,6 +394,8 @@ def read_history(connection, account, session, *, keep_preview_markers=False):
         for key, value in entry["preferences"].items():
             if value is not None:
                 entry["preferences"][key] = redact(value)
+    if not keep_preview_markers:
+        trim_window(window, keep_preview_markers=False)
     return window
 
 

@@ -29,7 +29,8 @@ def chat(connection, orders, account, message, written_at=None, session=None):
     for order in account_orders:
         status = order.get("status")
         if not isinstance(status, str) or status not in _STATUS:
-            raise InvalidOrderStatus(f'订单 {order["id"]} 的状态无法识别。')
+            order_id = redact(str(order["id"]))
+            raise InvalidOrderStatus(f"订单 {order_id} 的状态无法识别。")
 
     updates = {
         key: redact(value) if value is not None else None
